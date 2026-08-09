@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<link rel="shortcut icon" type="image/x-icon" href="./icon.png" />
+<title>Fuzzy Reader</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap');
+
+  :root {
+    --bg: #0a0a0a;
+    --fg: #e8e6e1;
+    --dim: #4a4a48;
+    --dim2: #2a2a28;
+    --caret: #c98a3f;
+    --err: #b5543a;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    padding: 12vh 1.5rem 6rem;
+  }
+
+  .stage {
+    width: 100%;
+    max-width: 640px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 0.75ch;
+    font-size: 1.4rem;
+    letter-spacing: 0.02em;
+    width: 100%;
+    justify-content: center;
+  }
+
+  .prompt {
+    color: var(--dim);
+    user-select: none;
+  }
+
+  .field.active .prompt {
+    color: var(--caret);
+    transition: color 0.15s ease;
+  }
+
+  input#q {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--fg);
+    font: inherit;
+    letter-spacing: inherit;
+    caret-color: var(--caret);
+    width: 60vw;
+    max-width: 480px;
+    min-width: 200px;
+    text-align: left;
+  }
+
+  input#q::placeholder { color: var(--dim2); }
+
+  .results {
+    margin-top: 2.2rem;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    overflow-y: auto;
+    max-height: calc(100vh - 26vh);
+    padding-right: 0.6rem;
+    scrollbar-width: thin;
+    scrollbar-color: var(--dim2) transparent;
+  }
+
+  .results::-webkit-scrollbar { width: 5px; }
+  .results::-webkit-scrollbar-track { background: transparent; }
+  .results::-webkit-scrollbar-thumb {
+    background: var(--dim2);
+    border-radius: 3px;
+  }
+  .results::-webkit-scrollbar-thumb:hover { background: var(--dim); }
+
+  .results-count {
+    width: 100%;
+    text-align: right;
+    font-size: 0.65rem;
+    letter-spacing: 0.1em;
+    color: var(--dim);
+    margin-top: 0.8rem;
+    padding-right: 0.6rem;
+    text-transform: uppercase;
+  }
+
+  .row {
+    display: flex;
+    align-items: baseline;
+    gap: 1.2ch;
+    padding: 0.65rem 0;
+    border-top: 1px solid var(--dim2);
+    font-size: 0.92rem;
+    line-height: 1.5;
+    opacity: 0;
+    transform: translateY(4px);
+    animation: rise 0.35s ease forwards;
+  }
+
+  .row:first-child { border-top: none; }
+
+  @keyframes rise {
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .row .score {
+    flex-shrink: 0;
+    width: 3.2ch;
+    text-align: right;
+    color: var(--dim);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .row .text { color: var(--fg); }
+  .row .text mark {
+    background: transparent;
+    color: var(--caret);
+    font-weight: 500;
+  }
+
+  .hint {
+    position: fixed;
+    bottom: 2.5rem;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 0.7rem;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--dim);
+    text-align: center;
+    cursor: default;
+    max-width: 90vw;
+  }
+
+  .hint.clickable { cursor: pointer; }
+  .hint.clickable:hover { color: var(--fg); }
+  .hint .dot {
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--dim2);
+    margin-right: 0.6ch;
+    transform: translateY(-1px);
+  }
+  .hint.loaded .dot { background: var(--caret); }
+  .hint.error { color: var(--err); }
+  .hint.error .dot { background: var(--err); }
+
+  .hint.busy .dot {
+    background: var(--caret);
+    animation: pulse 1s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.3; }
+    50% { opacity: 1; }
+  }
+
+  #fileInput { display: none; }
+
+  body.drag { background: #111; }
+</style>
+</head>
+<body>
+
+  <div class="stage">
+    <div class="field" id="field">
+      <span class="prompt">&gt;</span>
+      <input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="" disabled>
+    </div>
+
+    <div id="results" class="results"></div>
+    <div id="resultsCount" class="results-count"></div>
+  </div>
+
+  <label class="hint clickable" id="hint" for="fileInput">
+    <span class="dot"></span><span id="hintText">drop a file, or click to choose — txt, pdf, docx, odt, rtf</span>
+  </label>
+  <input type="file" id="fileInput" accept=".txt,.md,.csv,.log,.pdf,.docx,.odt,.rtf">
+
+<script>
+  const qInput      = document.getElementById('q');
+  const field       = document.getElementById('field');
+  const resultsEl   = document.getElementById('results');
+  const resultsCountEl = document.getElementById('resultsCount');
+  const hint        = document.getElementById('hint');
+  const hintText    = document.getElementById('hintText');
+  const fileInput   = document.getElementById('fileInput');
+
+  let lines = []; // [{ text, grams }]
+
+  const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25MB guard
+  const MAX_CHARS = 800000;                 // cap on extracted text
+  const MAX_LINES = 6000;                   // cap on searchable chunks
+  const MAX_CHUNK_LEN = 280;                // split long runs so nothing is O(n^2) huge
+
+  // ---------- lazy script loader (used only when a format needs it) ----------
+  const loaded = {};
+  function loadScript(src) {
+    if (loaded[src]) return loaded[src];
+    loaded[src] = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error('could not load a required library'));
+      document.head.appendChild(s);
+    });
+    return loaded[src];
+  }
+
+  // ---------- per-format text extraction ----------
+  async function extractPdf(file) {
+    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const buf = await file.arrayBuffer();
+    const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+    let out = [];
+    const pageCount = Math.min(pdf.numPages, 400); // sanity cap
+    for (let i = 1; i <= pageCount; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      out.push(content.items.map(it => it.str).join(' '));
+    }
+    return out.join('\n');
+  }
+
+  async function extractDocx(file) {
+    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js');
+    const buf = await file.arrayBuffer();
+    const result = await window.mammoth.extractRawText({ arrayBuffer: buf });
+    return result.value;
+  }
+
+  async function extractOdt(file) {
+    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js');
+    const buf = await file.arrayBuffer();
+    const zip = await window.JSZip.loadAsync(buf);
+    const entry = zip.file('content.xml');
+    if (!entry) throw new Error('this .odt has no readable content.xml');
+    const xml = await entry.async('text');
+    const withBreaks = xml
+      .replace(/<text:p[^>]*>/g, '\n')
+      .replace(/<text:line-break\s*\/>/g, '\n')
+      .replace(/<[^>]+>/g, '');
+    const div = document.createElement('div');
+    div.innerHTML = withBreaks;
+    return div.textContent;
+  }
+
+  async function extractRtf(file) {
+    const raw = await file.text();
+    let text = raw
+      .replace(/\\par[d]?/g, '\n')
+      .replace(/{\\\*[^{}]*}/g, '')
+      .replace(/\\'[0-9a-fA-F]{2}/g, '')
+      .replace(/\\[a-zA-Z]+-?\d*[ ]?/g, '')
+      .replace(/[{}]/g, '')
+      .replace(/\r/g, '');
+    return text;
+  }
+
+  async function extractText(file) {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (['txt', 'md', 'csv', 'log'].includes(ext)) return await file.text();
+    if (ext === 'pdf') return await extractPdf(file);
+    if (ext === 'docx') return await extractDocx(file);
+    if (ext === 'odt') return await extractOdt(file);
+    if (ext === 'rtf') return await extractRtf(file);
+    if (ext === 'doc') throw new Error('old .doc isn\u2019t supported \u2014 save as .docx and try again');
+    throw new Error(`unsupported file type: .${ext || 'unknown'}`);
+  }
+
+  // ---------- chunk + index for search ----------
+  function bigrams(str) {
+    const s = str.toLowerCase();
+    const grams = new Map();
+    for (let i = 0; i < s.length - 1; i++) {
+      const g = s.slice(i, i + 2);
+      grams.set(g, (grams.get(g) || 0) + 1);
+    }
+    return grams;
+  }
+
+  function chunkText(text) {
+    // normalize whitespace, then split on line breaks and sentence boundaries
+    const rough = text
+      .replace(/\u0000/g, '')
+      .split(/\r?\n|(?<=[.!?])\s+(?=[A-Z0-9])/g)
+      .map(s => s.replace(/\s+/g, ' ').trim())
+      .filter(s => s.length > 1);
+
+    const out = [];
+    for (const s of rough) {
+      if (s.length <= MAX_CHUNK_LEN) {
+        out.push(s);
+      } else {
+        // further split overly long chunks on word boundaries
+        let start = 0;
+        while (start < s.length) {
+          out.push(s.slice(start, start + MAX_CHUNK_LEN).trim());
+          start += MAX_CHUNK_LEN;
+        }
+      }
+      if (out.length >= MAX_LINES) break;
+    }
+    return out.slice(0, MAX_LINES);
+  }
+
+  // ---------- file loading orchestration ----------
+  function setHint(text, cls) {
+    hintText.textContent = text;
+    hint.classList.remove('loaded', 'busy', 'error');
+    if (cls) hint.classList.add(cls);
+  }
+
+  async function loadFile(file) {
+    if (!file) return;
+    if (file.size > MAX_FILE_BYTES) {
+      setHint(`file too large (${Math.round(file.size / 1e6)}MB) \u2014 25MB max`, 'error');
+      return;
+    }
+
+    qInput.disabled = true;
+    setHint(`reading ${file.name}\u2026`, 'busy');
+
+    try {
+      let text = await extractText(file);
+      if (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS);
+
+      const chunks = chunkText(text);
+      lines = chunks.map(t => ({ text: t, grams: bigrams(t) }));
+
+      if (lines.length === 0) {
+        setHint(`${file.name} \u2014 no readable text found`, 'error');
+        return;
+      }
+
+      setHint(`${file.name} \u2014 ${lines.length} chunks indexed`, 'loaded');
+      qInput.disabled = false;
+      qInput.focus();
+      renderResults(qInput.value);
+    } catch (err) {
+      console.error(err);
+      setHint(`couldn\u2019t read that file \u2014 ${err.message}`, 'error');
+    }
+  }
+
+  fileInput.addEventListener('change', e => loadFile(e.target.files[0]));
+
+  ['dragover', 'dragenter'].forEach(evt =>
+    document.body.addEventListener(evt, e => { e.preventDefault(); document.body.classList.add('drag'); })
+  );
+  ['dragleave', 'drop'].forEach(evt =>
+    document.body.addEventListener(evt, e => { e.preventDefault(); document.body.classList.remove('drag'); })
+  );
+  document.body.addEventListener('drop', e => {
+    const file = e.dataTransfer.files[0];
+    if (file) loadFile(file);
+  });
+
+  // ---------- fuzzy matching (uses precomputed bigrams for speed) ----------
+  function diceFromGrams(ga, gb) {
+    let overlap = 0;
+    const [small, big] = ga.size < gb.size ? [ga, gb] : [gb, ga];
+    for (const [g, count] of small) {
+      if (big.has(g)) overlap += Math.min(count, big.get(g));
+    }
+    const totalA = [...ga.values()].reduce((s, n) => s + n, 0);
+    const totalB = [...gb.values()].reduce((s, n) => s + n, 0);
+    const total = totalA + totalB;
+    return total === 0 ? 0 : (2 * overlap) / total;
+  }
+
+  function scoreLine(query, qGrams, line) {
+    const lLower = line.text.toLowerCase();
+    if (lLower.includes(query)) {
+      return 0.85 + 0.15 * (query.length / line.text.length);
+    }
+    return diceFromGrams(qGrams, line.grams);
+  }
+
+  function highlight(query, text) {
+    const idx = text.toLowerCase().indexOf(query.toLowerCase());
+    if (idx === -1) return escapeHtml(text);
+    return (
+      escapeHtml(text.slice(0, idx)) +
+      '<mark>' + escapeHtml(text.slice(idx, idx + query.length)) + '</mark>' +
+      escapeHtml(text.slice(idx + query.length))
+    );
+  }
+
+  function escapeHtml(str) {
+    return str.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  }
+
+  const THRESHOLD = 0.32;
+  const MAX_RESULTS = 300; // effectively "all" — scroll pane shows the rest
+
+  function renderResults(rawQuery) {
+    resultsEl.innerHTML = '';
+    resultsCountEl.textContent = '';
+    const query = rawQuery.trim();
+    if (!query || lines.length === 0) return;
+
+    const qLower = query.toLowerCase();
+    const qGrams = bigrams(query);
+
+    const scored = lines
+      .map(line => ({ line, score: scoreLine(qLower, qGrams, line) }))
+      .filter(r => r.score >= THRESHOLD)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, MAX_RESULTS);
+
+    if (scored.length === 0) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = `<span class="text" style="color:var(--dim)">no matches</span>`;
+      resultsEl.appendChild(row);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    scored.forEach((r, i) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.style.animationDelay = `${Math.min(i, 12) * 35}ms`;
+      row.innerHTML =
+        `<span class="score">${Math.round(r.score * 100)}%</span>` +
+        `<span class="text">${highlight(query, r.line.text)}</span>`;
+      frag.appendChild(row);
+    });
+    resultsEl.appendChild(frag);
+    resultsCountEl.textContent = `${scored.length} match${scored.length === 1 ? '' : 'es'}`;
+  }
+
+  let debounceTimer;
+  qInput.addEventListener('input', () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => renderResults(qInput.value), 120);
+  });
+
+  qInput.addEventListener('focus', () => field.classList.add('active'));
+  qInput.addEventListener('blur', () => field.classList.remove('active'));
+</script>
+
+</body>
+</html>
